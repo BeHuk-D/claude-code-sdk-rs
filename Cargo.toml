@@ -1,0 +1,20 @@
+[package]
+name = "claude-code-sdk-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Async Rust SDK for driving the Claude Code CLI"
+readme = "README.md"
+license = "MIT"
+repository = "https://github.com/BeHuk-D/claude-code-sdk-rs"
+keywords = ["claude", "claude-code", "sdk", "llm", "ai"]
+categories = ["api-bindings", "development-tools"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["process", "io-util", "rt", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

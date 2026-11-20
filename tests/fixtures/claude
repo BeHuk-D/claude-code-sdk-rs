@@ -1,0 +1,36 @@
+#!/bin/sh
+
+case "$FAKE_MODE" in
+stream)
+    cat > /dev/null
+    printf '%s\n' '{"type":"system","subtype":"init","session_id":"s1"}'
+    printf '%s\n' '{"type":"assistant","session_id":"s1","message":{"role":"assistant","content":[{"type":"text","text":"hello"}]}}'
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"hello","total_cost_usd":0.001}'
+    ;;
+prompt)
+    prompt=$(cat)
+    printf '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"%s"}\n' "$prompt"
+    ;;
+fail)
+    cat > /dev/null
+    echo boom >&2
+    exit 3
+    ;;
+missing)
+    cat > /dev/null
+    printf '%s\n' '{"type":"system","subtype":"init","session_id":"s1"}'
+    ;;
+silent)
+    cat > /dev/null
+    sleep 5
+    ;;
+noisy)
+    cat > /dev/null
+    head -c 100000 /dev/zero | tr '\0' x >&2
+    printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"ok"}'
+    ;;
+*)
+    echo "unknown FAKE_MODE: $FAKE_MODE" >&2
+    exit 2
+    ;;
+esac
