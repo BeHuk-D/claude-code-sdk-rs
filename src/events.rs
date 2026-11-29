@@ -123,6 +123,8 @@ pub enum Event {
     User(UserEvent),
     Stream(StreamEvent),
     Result(Box<ResultMessage>),
+    RateLimit(RateLimitEvent),
+    ToolProgress(ToolProgressEvent),
     Unknown(Value),
 }
 
@@ -131,6 +133,12 @@ impl Event {
         let value: Value =
             serde_json::from_str(line).map_err(|source| Error::json(line, source))?;
         Self::from_value(value).map_err(|source| Error::json(line, source))
+    }
+
+    pub fn parse_tolerant(line: &str) -> crate::Result<Self> {
+        let value: Value =
+            serde_json::from_str(line).map_err(|source| Error::json(line, source))?;
+        Ok(Self::from_value_tolerant(value))
     }
 
     pub(crate) fn from_value(value: Value) -> std::result::Result<Self, serde_json::Error> {
@@ -145,7 +153,16 @@ impl Event {
             "user" => Ok(Self::User(serde_json::from_value(value)?)),
             "stream_event" => Ok(Self::Stream(serde_json::from_value(value)?)),
             "result" => Ok(Self::Result(Box::new(serde_json::from_value(value)?))),
+            "rate_limit_event" => Ok(Self::RateLimit(serde_json::from_value(value)?)),
+            "tool_progress" => Ok(Self::ToolProgress(serde_json::from_value(value)?)),
             _ => Ok(Self::Unknown(value)),
+        }
+    }
+
+    fn from_value_tolerant(value: Value) -> Self {
+        match Self::from_value(value.clone()) {
+            Ok(event) => event,
+            Err(_) => Self::Unknown(value),
         }
     }
 
@@ -156,6 +173,8 @@ impl Event {
             Self::User(event) => Some(&event.session_id),
             Self::Stream(event) => Some(&event.session_id),
             Self::Result(event) => Some(&event.session_id),
+            Self::RateLimit(event) => event.session_id.as_deref(),
+            Self::ToolProgress(event) => Some(&event.session_id),
             Self::Unknown(value) => value.get("session_id").and_then(Value::as_str),
         }
     }
@@ -167,6 +186,266 @@ pub struct SystemEvent {
     pub subtype: String,
     #[serde(default)]
     pub session_id: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone)]
+pub enum SystemPayload {
+    Init(InitEvent),
+    CompactBoundary(CompactBoundaryEvent),
+    Status(StatusEvent),
+    ApiRetry(ApiRetryEvent),
+    HookResponse(HookResponseEvent),
+    PermissionDenied(PermissionDeniedEvent),
+    Other {
+        subtype: String,
+        data: Map<String, Value>,
+    },
+}
+
+impl SystemEvent {
+    pub fn payload(&self) -> SystemPayload {
+        let value = self.raw_value();
+        let parsed = match self.subtype.as_str() {
+            "init" => serde_json::from_value(value.clone())
+                .ok()
+                .map(SystemPayload::Init),
+            "compact_boundary" => serde_json::from_value(value.clone())
+                .ok()
+                .map(SystemPayload::CompactBoundary),
+            "status" => serde_json::from_value(value.clone())
+                .ok()
+                .map(SystemPayload::Status),
+            "api_retry" => serde_json::from_value(value.clone())
+                .ok()
+                .map(SystemPayload::ApiRetry),
+            "hook_response" => serde_json::from_value(value.clone())
+                .ok()
+                .map(SystemPayload::HookResponse),
+            "permission_denied" => serde_json::from_value(value.clone())
+                .ok()
+                .map(SystemPayload::PermissionDenied),
+            _ => None,
+        };
+        parsed.unwrap_or_else(|| SystemPayload::Other {
+            subtype: self.subtype.clone(),
+            data: match value {
+                Value::Object(map) => map,
+                _ => Map::new(),
+            },
+        })
+    }
+
+    fn raw_value(&self) -> Value {
+        let mut map = self.extra.clone();
+        map.insert("type".to_owned(), Value::String("system".to_owned()));
+        map.insert("subtype".to_owned(), Value::String(self.subtype.clone()));
+        if let Some(session_id) = &self.session_id {
+            map.insert("session_id".to_owned(), Value::String(session_id.clone()));
+        }
+        Value::Object(map)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct InitEvent {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub uuid: Option<String>,
+    #[serde(default)]
+    pub claude_code_version: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default, rename = "permissionMode")]
+    pub permission_mode: Option<String>,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CompactBoundaryEvent {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub uuid: Option<String>,
+    #[serde(default)]
+    pub compact_metadata: Option<CompactMetadata>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CompactMetadata {
+    #[serde(default)]
+    pub trigger: String,
+    #[serde(default)]
+    pub pre_tokens: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StatusEvent {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub uuid: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default, rename = "permissionMode")]
+    pub permission_mode: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ApiRetryEvent {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub uuid: Option<String>,
+    #[serde(default)]
+    pub attempt: Option<u32>,
+    #[serde(default)]
+    pub max_retries: Option<u32>,
+    #[serde(default)]
+    pub retry_delay_ms: Option<u64>,
+    #[serde(default)]
+    pub error_status: Option<u16>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub no_response: Option<Value>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HookResponseEvent {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub uuid: Option<String>,
+    #[serde(default)]
+    pub hook_id: Option<String>,
+    #[serde(default)]
+    pub hook_name: Option<String>,
+    #[serde(default)]
+    pub hook_event: Option<String>,
+    #[serde(default)]
+    pub output: Option<String>,
+    #[serde(default)]
+    pub stdout: Option<String>,
+    #[serde(default)]
+    pub stderr: Option<String>,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub outcome: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PermissionDeniedEvent {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub uuid: Option<String>,
+    #[serde(default)]
+    pub tool_name: Option<String>,
+    #[serde(default)]
+    pub tool_use_id: Option<String>,
+    #[serde(default)]
+    pub decision_reason_type: Option<String>,
+    #[serde(default)]
+    pub decision_reason: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RateLimitEvent {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub uuid: Option<String>,
+    #[serde(default)]
+    pub rate_limit_info: Option<RateLimitInfo>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RateLimitInfo {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default, rename = "resetsAt")]
+    pub resets_at: Option<f64>,
+    #[serde(default)]
+    pub utilization: Option<f64>,
+    #[serde(default, rename = "errorCode")]
+    pub error_code: Option<String>,
+    #[serde(default, rename = "canUserPurchaseCredits")]
+    pub can_user_purchase_credits: Option<bool>,
+    #[serde(default, rename = "hasChargeableSavedPaymentMethod")]
+    pub has_chargeable_saved_payment_method: Option<bool>,
+    #[serde(default, rename = "overageEnabled")]
+    pub overage_enabled: Option<bool>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ToolProgressEvent {
+    #[serde(default)]
+    pub tool_use_id: String,
+    #[serde(default)]
+    pub tool_name: String,
+    #[serde(default)]
+    pub parent_tool_use_id: Option<String>,
+    #[serde(default)]
+    pub elapsed_time_seconds: Option<f64>,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub heartbeat: bool,
+    #[serde(default)]
+    pub subagent_type: Option<String>,
+    #[serde(default)]
+    pub subagent_retry: Option<SubagentRetry>,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub uuid: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SubagentRetry {
+    #[serde(default)]
+    pub agent_id: String,
+    #[serde(default)]
+    pub attempt: u32,
+    #[serde(default)]
+    pub max_retries: u32,
+    #[serde(default)]
+    pub retry_delay_ms: u64,
+    #[serde(default)]
+    pub error_status: Option<u16>,
+    #[serde(default)]
+    pub error_category: String,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -340,11 +619,11 @@ mod tests {
 
     #[test]
     fn keeps_unknown_events() {
-        let event = parse(r#"{"type":"rate_limit_event","session_id":"abc","info":{}}"#);
+        let event = parse(r#"{"type":"future_event","session_id":"abc","info":{}}"#);
         match event {
             Event::Unknown(value) => assert_eq!(
                 value.get("type").and_then(Value::as_str),
-                Some("rate_limit_event")
+                Some("future_event")
             ),
             _ => panic!("expected unknown event"),
         }
@@ -352,8 +631,182 @@ mod tests {
 
     #[test]
     fn parses_event_lines() {
-        let event = Event::parse(r#"{"type":"rate_limit_event","session_id":"abc"}"#).unwrap();
+        let event = Event::parse(r#"{"type":"future_event","session_id":"abc"}"#).unwrap();
         assert_eq!(event.session_id(), Some("abc"));
+    }
+
+    #[test]
+    fn parses_rate_limit_event() {
+        let event = parse(
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","resetsAt":1798761600000,"utilization":0.82,"overageEnabled":true},"uuid":"u1","session_id":"abc"}"#,
+        );
+        match event {
+            Event::RateLimit(rate_limit) => {
+                assert_eq!(rate_limit.session_id.as_deref(), Some("abc"));
+                assert_eq!(rate_limit.uuid.as_deref(), Some("u1"));
+                let info = rate_limit.rate_limit_info.unwrap();
+                assert_eq!(info.status, "allowed_warning");
+                assert_eq!(info.resets_at, Some(1_798_761_600_000.0));
+                assert_eq!(info.utilization, Some(0.82));
+                assert_eq!(info.overage_enabled, Some(true));
+            }
+            _ => panic!("expected rate limit event"),
+        }
+    }
+
+    #[test]
+    fn parses_tool_progress_event() {
+        let event = parse(
+            r#"{"type":"tool_progress","tool_use_id":"toolu_01","tool_name":"Bash","parent_tool_use_id":null,"elapsed_time_seconds":30.5,"heartbeat":true,"uuid":"u1","session_id":"abc"}"#,
+        );
+        match event {
+            Event::ToolProgress(progress) => {
+                assert_eq!(progress.tool_use_id, "toolu_01");
+                assert_eq!(progress.tool_name, "Bash");
+                assert_eq!(progress.elapsed_time_seconds, Some(30.5));
+                assert!(progress.heartbeat);
+                assert_eq!(progress.session_id, "abc");
+            }
+            _ => panic!("expected tool progress event"),
+        }
+    }
+
+    #[test]
+    fn parses_tool_progress_subagent_retry() {
+        let event = parse(
+            r#"{"type":"tool_progress","tool_use_id":"toolu_01","tool_name":"Agent","parent_tool_use_id":null,"elapsed_time_seconds":5,"subagent_retry":{"agent_id":"a1","attempt":2,"max_retries":10,"retry_delay_ms":1500,"error_status":529,"error_category":"overloaded"},"uuid":"u1","session_id":"abc"}"#,
+        );
+        match event {
+            Event::ToolProgress(progress) => {
+                let retry = progress.subagent_retry.unwrap();
+                assert_eq!(retry.agent_id, "a1");
+                assert_eq!(retry.attempt, 2);
+                assert_eq!(retry.error_status, Some(529));
+                assert_eq!(retry.error_category, "overloaded");
+            }
+            _ => panic!("expected tool progress event"),
+        }
+    }
+
+    #[test]
+    fn parses_system_subtype_payloads() {
+        let init = parse(
+            r#"{"type":"system","subtype":"init","session_id":"abc","uuid":"u1","claude_code_version":"2.1.332","cwd":"/repo","model":"claude-sonnet-5-5","permissionMode":"dontAsk","tools":["Bash"],"skills":[],"capabilities":["interrupt_receipt_v1"]}"#,
+        );
+        match init {
+            Event::System(system) => match system.payload() {
+                SystemPayload::Init(event) => {
+                    assert_eq!(event.claude_code_version.as_deref(), Some("2.1.332"));
+                    assert_eq!(event.cwd.as_deref(), Some("/repo"));
+                    assert_eq!(event.permission_mode.as_deref(), Some("dontAsk"));
+                    assert_eq!(event.tools, vec!["Bash"]);
+                    assert_eq!(event.capabilities, vec!["interrupt_receipt_v1"]);
+                }
+                other => panic!("expected init payload, got {other:?}"),
+            },
+            _ => panic!("expected system event"),
+        }
+
+        let compact = parse(
+            r#"{"type":"system","subtype":"compact_boundary","session_id":"abc","uuid":"u2","compact_metadata":{"trigger":"auto","pre_tokens":123456}}"#,
+        );
+        match compact {
+            Event::System(system) => match system.payload() {
+                SystemPayload::CompactBoundary(event) => {
+                    let metadata = event.compact_metadata.unwrap();
+                    assert_eq!(metadata.trigger, "auto");
+                    assert_eq!(metadata.pre_tokens, 123456);
+                }
+                other => panic!("expected compact payload, got {other:?}"),
+            },
+            _ => panic!("expected system event"),
+        }
+
+        let status = parse(
+            r#"{"type":"system","subtype":"status","status":"compacting","session_id":"abc","uuid":"u3"}"#,
+        );
+        match status {
+            Event::System(system) => match system.payload() {
+                SystemPayload::Status(event) => {
+                    assert_eq!(event.status.as_deref(), Some("compacting"));
+                }
+                other => panic!("expected status payload, got {other:?}"),
+            },
+            _ => panic!("expected system event"),
+        }
+
+        let retry = parse(
+            r#"{"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":1500,"error_status":529,"error":"overloaded","uuid":"u4","session_id":"abc"}"#,
+        );
+        match retry {
+            Event::System(system) => match system.payload() {
+                SystemPayload::ApiRetry(event) => {
+                    assert_eq!(event.attempt, Some(2));
+                    assert_eq!(event.max_retries, Some(10));
+                    assert_eq!(event.error_status, Some(529));
+                    assert_eq!(event.error.as_deref(), Some("overloaded"));
+                }
+                other => panic!("expected api retry payload, got {other:?}"),
+            },
+            _ => panic!("expected system event"),
+        }
+
+        let hook = parse(
+            r#"{"type":"system","subtype":"hook_response","hook_id":"h1","hook_name":"PostToolUse:Bash","hook_event":"PostToolUse","output":"ok","stdout":"ok","stderr":"","exit_code":0,"outcome":"success","uuid":"u5","session_id":"abc"}"#,
+        );
+        match hook {
+            Event::System(system) => match system.payload() {
+                SystemPayload::HookResponse(event) => {
+                    assert_eq!(event.hook_name.as_deref(), Some("PostToolUse:Bash"));
+                    assert_eq!(event.exit_code, Some(0));
+                    assert_eq!(event.outcome.as_deref(), Some("success"));
+                }
+                other => panic!("expected hook response payload, got {other:?}"),
+            },
+            _ => panic!("expected system event"),
+        }
+    }
+
+    #[test]
+    fn preserves_unknown_system_subtype_payload() {
+        let event = parse(
+            r#"{"type":"system","subtype":"future_status","session_id":"abc","detail":{"level":3}}"#,
+        );
+        match event {
+            Event::System(system) => match system.payload() {
+                SystemPayload::Other { subtype, data } => {
+                    assert_eq!(subtype, "future_status");
+                    assert_eq!(data.get("session_id").and_then(Value::as_str), Some("abc"));
+                    assert_eq!(
+                        data.get("detail")
+                            .and_then(|detail| detail.get("level"))
+                            .and_then(Value::as_u64),
+                        Some(3)
+                    );
+                }
+                other => panic!("expected other payload, got {other:?}"),
+            },
+            _ => panic!("expected system event"),
+        }
+    }
+
+    #[test]
+    fn tolerant_parsing_keeps_malformed_known_events() {
+        let line = r#"{"type":"assistant","session_id":"abc"}"#;
+        assert!(Event::parse(line).is_err());
+        let event = Event::parse_tolerant(line).unwrap();
+        match event {
+            Event::Unknown(value) => {
+                assert_eq!(value.get("type").and_then(Value::as_str), Some("assistant"))
+            }
+            other => panic!("expected unknown event, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tolerant_parsing_still_rejects_invalid_json() {
+        let error = Event::parse_tolerant("not json").unwrap_err();
+        assert!(matches!(error, Error::Json { .. }), "error: {error:?}");
     }
 
     #[test]

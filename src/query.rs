@@ -118,6 +118,14 @@ impl Query {
     }
 
     pub async fn next_event(&mut self) -> crate::Result<Option<Event>> {
+        self.read_event(false).await
+    }
+
+    pub async fn next_event_tolerant(&mut self) -> crate::Result<Option<Event>> {
+        self.read_event(true).await
+    }
+
+    async fn read_event(&mut self, tolerant: bool) -> crate::Result<Option<Event>> {
         let limit = self.timeout;
         loop {
             let mut line = String::new();
@@ -128,7 +136,11 @@ impl Query {
             if line.is_empty() {
                 continue;
             }
-            let event = Event::parse(line)?;
+            let event = if tolerant {
+                Event::parse_tolerant(line)?
+            } else {
+                Event::parse(line)?
+            };
             if self.session_id.is_none() {
                 self.session_id = event.session_id().map(str::to_owned);
             }
@@ -142,8 +154,25 @@ impl Query {
         }
     }
 
-    pub async fn finish(mut self) -> crate::Result<Turn> {
-        while self.next_event().await?.is_some() {}
+    pub async fn finish(self) -> crate::Result<Turn> {
+        self.finish_with(false).await
+    }
+
+    pub async fn finish_tolerant(self) -> crate::Result<Turn> {
+        self.finish_with(true).await
+    }
+
+    async fn finish_with(mut self, tolerant: bool) -> crate::Result<Turn> {
+        loop {
+            let event = if tolerant {
+                self.next_event_tolerant().await?
+            } else {
+                self.next_event().await?
+            };
+            if event.is_none() {
+                break;
+            }
+        }
         let limit = self.timeout;
         let status = timed(limit, self.child.wait()).await?;
         if let Some(task) = self.stdin_task.take() {

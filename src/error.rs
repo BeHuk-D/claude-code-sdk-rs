@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::time::Duration;
 
@@ -5,6 +6,16 @@ use std::time::Duration;
 pub enum Error {
     #[error("failed to spawn claude: {0}")]
     Spawn(#[source] std::io::Error),
+    #[error("claude CLI not found at {path}")]
+    CliNotFound { path: PathBuf },
+    #[error("could not parse Claude Code version from output {output:?}")]
+    VersionParse { output: String },
+    #[error("claude CLI {found} at {path} is older than the required {minimum}")]
+    VersionTooOld {
+        path: PathBuf,
+        found: String,
+        minimum: String,
+    },
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("invalid event JSON: {source}")]

@@ -8,7 +8,7 @@ Async Rust client for the [Claude Code](https://docs.claude.com/en/docs/claude-c
 
 - Rust 1.85+ (edition 2024)
 - Claude Code CLI on `PATH`, or a custom path via `.bin(...)` / `CLAUDE_CODE_BIN`
-- Tested against Claude Code 2.1.329
+- Claude Code CLI 2.1.332 or newer; tested against 2.1.332
 
 ## Installation
 
@@ -61,7 +61,29 @@ while let Some(event) = query.next_event().await? {
 let turn = query.finish().await?;
 ```
 
-`Event` also exposes `thinking_delta()` and `partial_json()` (tool input), plus typed `System`, `Assistant`, `User`, `Result`, and raw `Unknown` variants. Unrecognized content blocks are preserved as `ContentBlock::Other(Value)`.
+`Event` also exposes `thinking_delta()` and `partial_json()` (tool input), plus typed `System`, `Assistant`, `User`, `Result`, `RateLimit`, `ToolProgress`, and raw `Unknown` variants. Unrecognized content blocks are preserved as `ContentBlock::Other(Value)`.
+
+`RateLimitEvent` carries `rate_limit_info` (`status`, `resets_at`, `utilization`, `error_code`, `overage_enabled`, and related flags). `ToolProgressEvent` carries the tool name, elapsed seconds, heartbeat, and subagent retry details. `SystemEvent::payload()` returns a `SystemPayload` for `init`, `compact_boundary`, `status`, `api_retry`, `hook_response`, and `permission_denied`, and returns `SystemPayload::Other` with the full raw payload for any other subtype.
+
+## Tolerant event parsing
+
+`Event::parse` and `Query::next_event` are strict: a known event with a changed shape fails the stream with `Error::Json`. The tolerant path keeps the stream alive by returning `Event::Unknown(raw)` for those lines while still rejecting invalid JSON:
+
+```rust
+let mut query = ClaudeCode::new().query("Say hello.").await?;
+
+while let Some(event) = query.next_event_tolerant().await? {
+    match event {
+        Event::RateLimit(rate_limit) => println!("{:?}", rate_limit.rate_limit_info),
+        Event::Unknown(raw) => eprintln!("unknown event: {raw}"),
+        _ => {}
+    }
+}
+
+let turn = query.finish().await?;
+```
+
+Use `finish_tolerant()` when the whole turn should be drained tolerantly. Unknown event types and unknown `system` subtypes are preserved as raw payloads in both modes.
 
 ## Multi-turn sessions
 
@@ -93,12 +115,37 @@ By default every invocation passes `--permission-prompts none`: tools that would
 To have an MCP permission tool answer prompts instead:
 
 ```rust
+use claude_code_sdk_rs::{ClaudeCode, PermissionPromptMcp};
+
+let prompt = PermissionPromptMcp::new("permissions-mcp", "approve")
+    .arg("--stdio")
+    .env("PERMISSION_TOKEN", std::env::var("PERMISSION_TOKEN").unwrap_or_default());
+
+let client = ClaudeCode::new().permission_prompt_mcp(prompt);
+```
+
+This passes `--permission-prompts host`, `--permission-prompt-tool mcp__permissions__approve`, and an `--mcp-config` JSON value for `permissions-mcp`. Use `.server(name)` to change the MCP server name and `.args([...])` for a full argument list. A full tool name such as `mcp__guard__approve` is passed through unchanged. `PermissionPromptMcp`'s `Debug` output lists env variable names but never their values.
+
+The lower-level path remains available when the config already exists:
+
+```rust
 let client = ClaudeCode::new()
     .mcp_config(r#"{"mcpServers":{"permissions":{"command":"permissions-mcp"}}}"#)
     .permission_prompt_tool("mcp__permissions__approve");
 ```
 
-This passes `--permission-prompts host` together with `--permission-prompt-tool`. The host control protocol itself is not implemented, so `host` without a permission tool is deliberately not exposed.
+The host control protocol itself is not implemented, so `host` without a permission tool is deliberately not exposed.
+
+## CLI version probe
+
+`ClaudeCode::probe()` runs `<bin> --version` and parses output such as `2.1.332 (Claude Code)`:
+
+```rust
+let probe = ClaudeCode::new().probe().await?;
+println!("{} at {}", probe.version, probe.path.display());
+```
+
+It returns `ClaudeProbe { path, version, meets_minimum }` and requires the minimum supported version (`MINIMUM_CLAUDE_CODE_VERSION`, currently `2.1.332`). A missing binary returns `Error::CliNotFound`, unparseable output returns `Error::VersionParse`, and an older CLI returns `Error::VersionTooOld` with the found and required versions.
 
 ## Configuration
 
@@ -119,6 +166,7 @@ All builder methods map to CLI flags; call `ClaudeCode::args()` to inspect the e
 | `.tools([...])` | `--tools` |
 | `.permission_mode(PermissionMode)` | `--permission-mode` |
 | `.permission_prompt_tool(tool)` | `--permission-prompts host` + `--permission-prompt-tool` |
+| `.permission_prompt_mcp(PermissionPromptMcp)` | `--permission-prompts host` + `--permission-prompt-tool` + `--mcp-config` |
 | `.mcp_config(json_or_path)` | `--mcp-config` |
 | `.strict_mcp_config(bool)` | `--strict-mcp-config` |
 | `.settings(json_or_path)` | `--settings` |
@@ -141,7 +189,7 @@ All builder methods map to CLI flags; call `ClaudeCode::args()` to inspect the e
 
 ## Errors and timeouts
 
-`Error` distinguishes spawn failures, I/O, malformed event JSON (with the offending line), timeouts, non-zero exits (with stderr), and a missing result event.
+`Error` distinguishes spawn failures, a missing CLI, unparseable or too-old CLI versions, I/O, malformed event JSON (with the offending line), timeouts, non-zero exits (with stderr), and a missing result event. In tolerant mode only invalid JSON is an error; malformed known events come back as `Event::Unknown`.
 
 `ClaudeCode::timeout(Duration)` bounds each stdout read and the process-exit wait. Cancellation is explicit:
 
@@ -154,8 +202,8 @@ stderr is buffered up to the last 64 KiB and returned in `Turn::stderr`. Every t
 ## Limitations
 
 - One CLI process per turn; there is no `--input-format stream-json` mode, so no interactive interrupts or in-process MCP servers.
-- Host-answered permission prompts (the SDK control protocol) are not implemented.
-- Event parsing is strict: an event whose shape does not match the typed struct fails the stream with `Error::Json` (the raw line is included; parsing can be resumed with `Event::parse`).
+- Host-answered permission prompts (the SDK control protocol) are not implemented; use an MCP permission tool.
+- `Event::parse` and `Query::next_event` stay strict for compatibility: an event whose shape does not match the typed struct fails the stream with `Error::Json`. Use `Event::parse_tolerant`, `Query::next_event_tolerant`, or `Query::finish_tolerant` to keep going with `Event::Unknown` instead.
 
 ## Testing
 

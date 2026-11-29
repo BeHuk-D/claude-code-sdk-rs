@@ -2,6 +2,14 @@ use claude_code_sdk_rs::ClaudeCode;
 
 #[tokio::test]
 #[ignore]
+async fn live_probe_reports_supported_version() {
+    let probe = ClaudeCode::new().probe().await.unwrap();
+
+    assert!(probe.meets_minimum, "found {}", probe.version);
+}
+
+#[tokio::test]
+#[ignore]
 async fn live_query_and_resume() {
     let client = ClaudeCode::new();
 

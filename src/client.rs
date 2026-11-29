@@ -1,13 +1,115 @@
 use std::collections::BTreeMap;
+use std::fmt;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use serde_json::{Map, Value};
 use tokio::process::Command;
 
 use crate::Error;
 use crate::query::{Query, Session};
+
+pub const MINIMUM_CLAUDE_CODE_VERSION: &str = "2.1.332";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaudeProbe {
+    pub path: PathBuf,
+    pub version: String,
+    pub meets_minimum: bool,
+}
+
+#[derive(Clone)]
+pub struct PermissionPromptMcp {
+    server: String,
+    tool: String,
+    command: String,
+    args: Vec<String>,
+    env: BTreeMap<String, String>,
+}
+
+impl PermissionPromptMcp {
+    pub fn new(command: impl Into<String>, tool: impl Into<String>) -> Self {
+        Self {
+            server: "permissions".to_owned(),
+            tool: tool.into(),
+            command: command.into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        }
+    }
+
+    pub fn server(mut self, server: impl Into<String>) -> Self {
+        self.server = server.into();
+        self
+    }
+
+    pub fn arg(mut self, arg: impl Into<String>) -> Self {
+        self.args.push(arg.into());
+        self
+    }
+
+    pub fn args<I, S>(mut self, args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.args = args.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.env.insert(key.into(), value.into());
+        self
+    }
+
+    pub fn tool_name(&self) -> String {
+        if self.tool.starts_with("mcp__") {
+            self.tool.clone()
+        } else {
+            format!("mcp__{}__{}", self.server, self.tool)
+        }
+    }
+
+    pub fn config_json(&self) -> String {
+        let mut server = Map::new();
+        server.insert("command".to_owned(), Value::String(self.command.clone()));
+        if !self.args.is_empty() {
+            server.insert(
+                "args".to_owned(),
+                Value::Array(self.args.iter().cloned().map(Value::String).collect()),
+            );
+        }
+        if !self.env.is_empty() {
+            let env = self
+                .env
+                .iter()
+                .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                .collect();
+            server.insert("env".to_owned(), Value::Object(env));
+        }
+        let mut servers = Map::new();
+        servers.insert(self.server.clone(), Value::Object(server));
+        let mut root = Map::new();
+        root.insert("mcpServers".to_owned(), Value::Object(servers));
+        Value::Object(root).to_string()
+    }
+}
+
+impl fmt::Debug for PermissionPromptMcp {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("PermissionPromptMcp")
+            .field("server", &self.server)
+            .field("tool", &self.tool_name())
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env_keys", &self.env.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionMode {
@@ -68,6 +170,7 @@ pub struct ClaudeCode {
     tools: Option<Vec<String>>,
     permission_mode: Option<PermissionMode>,
     permission_prompt_tool: Option<String>,
+    permission_prompt_mcp: Option<PermissionPromptMcp>,
     mcp_configs: Vec<String>,
     strict_mcp_config: bool,
     settings: Option<String>,
@@ -107,6 +210,7 @@ impl Default for ClaudeCode {
             tools: None,
             permission_mode: None,
             permission_prompt_tool: None,
+            permission_prompt_mcp: None,
             mcp_configs: Vec::new(),
             strict_mcp_config: false,
             settings: None,
@@ -211,6 +315,12 @@ impl ClaudeCode {
         self
     }
 
+    pub fn permission_prompt_mcp(mut self, prompt: PermissionPromptMcp) -> Self {
+        self.permission_prompt_tool = Some(prompt.tool_name());
+        self.permission_prompt_mcp = Some(prompt);
+        self
+    }
+
     pub fn timeout(mut self, limit: Duration) -> Self {
         self.timeout = Some(limit);
         self
@@ -309,13 +419,49 @@ impl ClaudeCode {
         self.spawn_query(prompt.into(), None).await
     }
 
-    pub(crate) async fn spawn_query(
-        &self,
-        prompt: String,
-        session_sink: Option<Arc<Mutex<String>>>,
-    ) -> crate::Result<Query> {
+    pub async fn probe(&self) -> crate::Result<ClaudeProbe> {
         let mut command = Command::new(&self.bin);
-        command.args(self.args());
+        command.arg("--version");
+        self.configure_process(&mut command);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = command.output().await.map_err(|source| {
+            if source.kind() == ErrorKind::NotFound {
+                Error::CliNotFound {
+                    path: self.bin.clone(),
+                }
+            } else {
+                Error::Spawn(source)
+            }
+        })?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let text = if stdout.trim().is_empty() {
+            stderr.trim()
+        } else {
+            stdout.trim()
+        };
+        let (version, meets_minimum) =
+            parse_cli_version(text).ok_or_else(|| Error::VersionParse {
+                output: text.to_owned(),
+            })?;
+        if !meets_minimum {
+            return Err(Error::VersionTooOld {
+                path: self.bin.clone(),
+                found: version,
+                minimum: MINIMUM_CLAUDE_CODE_VERSION.to_owned(),
+            });
+        }
+        Ok(ClaudeProbe {
+            path: self.bin.clone(),
+            version,
+            meets_minimum,
+        })
+    }
+
+    fn configure_process(&self, command: &mut Command) {
         if let Some(dir) = &self.cwd {
             command.current_dir(dir);
         }
@@ -325,6 +471,16 @@ impl ClaudeCode {
         for key in &self.remove_env {
             command.env_remove(key);
         }
+    }
+
+    pub(crate) async fn spawn_query(
+        &self,
+        prompt: String,
+        session_sink: Option<Arc<Mutex<String>>>,
+    ) -> crate::Result<Query> {
+        let mut command = Command::new(&self.bin);
+        command.args(self.args());
+        self.configure_process(&mut command);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -409,6 +565,10 @@ impl ClaudeCode {
             args.push("--mcp-config".to_string());
             args.push(config.clone());
         }
+        if let Some(prompt) = &self.permission_prompt_mcp {
+            args.push("--mcp-config".to_string());
+            args.push(prompt.config_json());
+        }
         if self.strict_mcp_config {
             args.push("--strict-mcp-config".to_string());
         }
@@ -445,6 +605,30 @@ impl ClaudeCode {
 
         args
     }
+}
+
+fn parse_cli_version(output: &str) -> Option<(String, bool)> {
+    output.split_whitespace().find_map(|token| {
+        let token = token.trim_start_matches(['v', 'V']);
+        let core = token
+            .split(|character: char| !(character.is_ascii_digit() || character == '.'))
+            .next()?;
+        let (major, minor, patch) = version_parts(core)?;
+        let version = format!("{major}.{minor}.{patch}");
+        let minimum = version_parts(MINIMUM_CLAUDE_CODE_VERSION)?;
+        Some((version, (major, minor, patch) >= minimum))
+    })
+}
+
+fn version_parts(version: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
 }
 
 #[cfg(test)]
@@ -490,6 +674,83 @@ mod tests {
             "--permission-prompt-tool",
             "mcp__permissions__allow"
         ));
+    }
+
+    #[test]
+    fn builds_permission_prompt_mcp_arguments() {
+        let prompt = PermissionPromptMcp::new("permissions-mcp", "approve")
+            .arg("--stdio")
+            .env("PERMISSION_TOKEN", "secret-token");
+        let client = ClaudeCode::new().permission_prompt_mcp(prompt);
+        let args = client.args();
+        assert!(has_pair(&args, "--permission-prompts", "host"));
+        assert!(has_pair(
+            &args,
+            "--permission-prompt-tool",
+            "mcp__permissions__approve"
+        ));
+        let index = args
+            .iter()
+            .position(|arg| arg == "--mcp-config")
+            .expect("mcp config is passed");
+        let config: Value = serde_json::from_str(&args[index + 1]).unwrap();
+        let server = &config["mcpServers"]["permissions"];
+        assert_eq!(server["command"], "permissions-mcp");
+        assert_eq!(server["args"][0], "--stdio");
+        assert_eq!(server["env"]["PERMISSION_TOKEN"], "secret-token");
+    }
+
+    #[test]
+    fn permission_prompt_mcp_supports_full_tool_names_and_custom_servers() {
+        let prompt = PermissionPromptMcp::new("permissions-mcp", "mcp__guard__approve")
+            .server("guard")
+            .args(["--transport", "stdio"]);
+        let client = ClaudeCode::new().permission_prompt_mcp(prompt);
+        let args = client.args();
+        assert!(has_pair(
+            &args,
+            "--permission-prompt-tool",
+            "mcp__guard__approve"
+        ));
+    }
+
+    #[test]
+    fn permission_prompt_mcp_debug_redacts_env_values() {
+        let prompt = PermissionPromptMcp::new("permissions-mcp", "approve")
+            .env("PERMISSION_TOKEN", "secret-token");
+        let debug = format!("{prompt:?}");
+        assert!(debug.contains("PERMISSION_TOKEN"));
+        assert!(!debug.contains("secret-token"));
+    }
+
+    #[test]
+    fn parses_claude_version_output() {
+        assert_eq!(
+            parse_cli_version("2.1.332 (Claude Code)"),
+            Some(("2.1.332".to_owned(), true))
+        );
+        assert_eq!(
+            parse_cli_version("v2.1.331 (Claude Code)"),
+            Some(("2.1.331".to_owned(), false))
+        );
+        assert_eq!(
+            parse_cli_version("Claude Code 2.1.400"),
+            Some(("2.1.400".to_owned(), true))
+        );
+        assert_eq!(
+            parse_cli_version("2.1.332-beta.1"),
+            Some(("2.1.332".to_owned(), true))
+        );
+        assert_eq!(parse_cli_version("2.1"), None);
+        assert_eq!(parse_cli_version("no version here"), None);
+    }
+
+    #[test]
+    fn compares_versions_numerically() {
+        assert_eq!(version_parts("2.1.332"), Some((2, 1, 332)));
+        assert!((2, 1, 332) >= version_parts("2.1.332").unwrap());
+        assert!((2, 1, 400) >= version_parts("2.1.332").unwrap());
+        assert!((2, 10, 0) >= version_parts("2.9.999").unwrap());
     }
 
     #[test]
