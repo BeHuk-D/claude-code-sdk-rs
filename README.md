@@ -1,6 +1,11 @@
-# claude-code-sdk-rs
+<p align="center">
+  <img src="./icon_256x256.png" alt="Описание" width="256">
+</p>
 
-[![CI](https://github.com/BeHuk-D/claude-code-sdk-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/BeHuk-D/claude-code-sdk-rs/actions/workflows/ci.yml)
+<h1 align="center"> claude-code-sdk-rs </h1>
+
+
+<a href="https://github.com/BeHuk-D/claude-code-sdk-rs/actions"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/BeHuk-D/claude-code-sdk-rs/ci.svg?logo=github&amp;mode=dark"><img alt="badge" src="https://shieldcn.dev/github/BeHuk-D/claude-code-sdk-rs/ci.svg?logo=github&amp;mode=light"></picture></a>
 
 Async Rust client for the [Claude Code](https://docs.claude.com/en/docs/claude-code) CLI. It spawns `claude --print --output-format stream-json`, exposes typed events, incremental streaming deltas, and multi-turn sessions through `--resume`.
 
