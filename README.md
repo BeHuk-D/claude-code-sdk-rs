@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="./icon_256x256.png" alt="Описание" width="256">
+  <img src="https://raw.githubusercontent.com/BeHuk-D/claude-code-sdk-rs/main/icon_256x256.png" alt="sdk-claude-code logo" width="256">
 </p>
 
-<h1 align="center"> claude-code-sdk-rs </h1>
+<h1 align="center"> sdk-claude-code </h1>
 
 
 <a href="https://github.com/BeHuk-D/claude-code-sdk-rs/actions"><picture><source media="(prefers-color-scheme: dark)" srcset="https://shieldcn.dev/github/BeHuk-D/claude-code-sdk-rs/ci.svg?logo=github&amp;mode=dark"><img alt="badge" src="https://shieldcn.dev/github/BeHuk-D/claude-code-sdk-rs/ci.svg?logo=github&amp;mode=light"></picture></a>
@@ -21,16 +21,16 @@ This is an unofficial, community-built SDK. It is not affiliated with or endorse
 
 ```toml
 [dependencies]
-claude-code-sdk-rs = { git = "https://github.com/BeHuk-D/claude-code-sdk-rs" }
+sdk-claude-code = { git = "https://github.com/BeHuk-D/claude-code-sdk-rs" }
 ```
 
 ## Quick start
 
 ```rust
-use claude_code_sdk_rs::ClaudeCode;
+use sdk_claude_code::ClaudeCode;
 
 #[tokio::main]
-async fn main() -> claude_code_sdk_rs::Result<()> {
+async fn main() -> sdk_claude_code::Result<()> {
     let turn = ClaudeCode::new()
         .query("Say hello in one short sentence.")
         .await?
@@ -50,7 +50,7 @@ async fn main() -> claude_code_sdk_rs::Result<()> {
 Enable partial messages to receive `content_block_delta` events as the model writes:
 
 ```rust
-use claude_code_sdk_rs::{ClaudeCode, Event};
+use sdk_claude_code::{ClaudeCode, Event};
 
 let mut query = ClaudeCode::new()
     .include_partial_messages(true)
@@ -122,7 +122,7 @@ By default every invocation passes `--permission-prompts none`: tools that would
 To have an MCP permission tool answer prompts instead:
 
 ```rust
-use claude_code_sdk_rs::{ClaudeCode, PermissionPromptMcp};
+use sdk_claude_code::{ClaudeCode, PermissionPromptMcp};
 
 let prompt = PermissionPromptMcp::new("permissions-mcp", "approve")
     .arg("--stdio")

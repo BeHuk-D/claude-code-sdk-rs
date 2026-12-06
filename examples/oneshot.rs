@@ -1,9 +1,9 @@
 use std::io::Write;
 
-use claude_code_sdk_rs::{ClaudeCode, Event};
+use sdk_claude_code::{ClaudeCode, Event};
 
 #[tokio::main]
-async fn main() -> claude_code_sdk_rs::Result<()> {
+async fn main() -> sdk_claude_code::Result<()> {
     let client = ClaudeCode::new().include_partial_messages(true);
     let mut query = client.query("Say hello in one short sentence.").await?;
 

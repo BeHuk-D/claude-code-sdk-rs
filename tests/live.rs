@@ -1,4 +1,4 @@
-use claude_code_sdk_rs::ClaudeCode;
+use sdk_claude_code::ClaudeCode;
 
 #[tokio::test]
 #[ignore]

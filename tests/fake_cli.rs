@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use claude_code_sdk_rs::{ClaudeCode, Error, Event, MINIMUM_CLAUDE_CODE_VERSION};
+use sdk_claude_code::{ClaudeCode, Error, Event, MINIMUM_CLAUDE_CODE_VERSION};
 
 fn fake_cli(mode: &str) -> ClaudeCode {
     ClaudeCode::new()

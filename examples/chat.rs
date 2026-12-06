@@ -1,7 +1,7 @@
-use claude_code_sdk_rs::ClaudeCode;
+use sdk_claude_code::ClaudeCode;
 
 #[tokio::main]
-async fn main() -> claude_code_sdk_rs::Result<()> {
+async fn main() -> sdk_claude_code::Result<()> {
     let client = ClaudeCode::new();
 
     let first = client
