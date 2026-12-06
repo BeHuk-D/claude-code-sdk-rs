@@ -21,7 +21,7 @@ This is an unofficial, community-built SDK. It is not affiliated with or endorse
 
 ```toml
 [dependencies]
-sdk-claude-code = { git = "https://github.com/BeHuk-D/claude-code-sdk-rs" }
+sdk-claude-code = "0.1"
 ```
 
 ## Quick start
