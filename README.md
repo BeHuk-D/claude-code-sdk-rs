@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/BeHuk-D/claude-code-sdk-rs/actions"><img alt="CI" src="https://shieldcn.dev/github/BeHuk-D/claude-code-sdk-rs/ci.svg?logo=github" /></a>
-  <a href="https://github.com/BeHuk-D/claude-code-sdk-rs"><img alt="stars" src="https://shieldcn.dev/github/BeHuk-D/claude-code-sdk-rs/stars.svg" /></a>
+  <a href="https://github.com/BeHuk-D/claude-code-sdk-rs"><img alt="stars" src="https://shieldcn.dev/github/BeHuk-D/claude-code-sdk-rs/stars.svg?color=fd5014&amp;labelColor=fd5014&amp;valueColor=ffffff&amp;labelTextColor=ffffff" /></a>
   <a href="https://crates.io/crates/sdk-claude-code"><img alt="version" src="https://shieldcn.dev/crates/sdk-claude-code.svg" /></a>
 </p>
 
