@@ -4,6 +4,8 @@
 
 Async Rust client for the [Claude Code](https://docs.claude.com/en/docs/claude-code) CLI. It spawns `claude --print --output-format stream-json`, exposes typed events, incremental streaming deltas, and multi-turn sessions through `--resume`.
 
+This is an unofficial, community-built SDK. It is not affiliated with or endorsed by Anthropic.
+
 ## Requirements
 
 - Rust 1.85+ (edition 2024)
